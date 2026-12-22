@@ -66,6 +66,7 @@ pub(crate) struct AdditionalSelection {
     pub host_shm: bool,
     pub terminal_passthrough: bool,
     pub terminal_appearance: bool,
+    pub terminal_program_status: bool,
     pub aws: bool,
     pub kube: bool,
     pub gcloud: bool,
@@ -97,6 +98,7 @@ impl AdditionalSelection {
             || self.host_shm
             || self.terminal_passthrough
             || self.terminal_appearance
+            || self.terminal_program_status
             || self.aws
             || self.kube
             || self.gcloud
@@ -129,6 +131,7 @@ impl AdditionalSelection {
             host_shm: config.host_shm_enabled(),
             terminal_passthrough: config.terminal_passthrough_enabled(),
             terminal_appearance: config.terminal_appearance_enabled(),
+            terminal_program_status: config.terminal_program_status_enabled(),
             aws: config.aws_enabled(),
             kube: config.kube_enabled(),
             gcloud: config.gcloud_enabled(),
@@ -167,6 +170,7 @@ impl AdditionalSelection {
             config.host_shm = Some(self.host_shm);
             config.terminal_passthrough = Some(self.terminal_passthrough);
             config.terminal_appearance = Some(self.terminal_appearance);
+            config.terminal_program_status = Some(self.terminal_program_status);
             config.aws = Some(self.aws);
             config.kube = Some(self.kube);
             config.gcloud = Some(self.gcloud);
@@ -198,6 +202,8 @@ impl AdditionalSelection {
         config.host_shm = self.host_shm.then_some(true);
         config.terminal_passthrough = self.terminal_passthrough.then_some(true);
         config.terminal_appearance = self.terminal_appearance.then_some(true);
+        config.terminal_program_status =
+            self.terminal_program_status.then_some(true);
         config.aws = self.aws.then_some(true);
         config.kube = self.kube.then_some(true);
         config.gcloud = self.gcloud.then_some(true);
@@ -2799,6 +2805,14 @@ pub(crate) fn render_effective_access_with_forge(
                 "CLOSED: this grant does not forward OSC 11, DA1, or Mode 2031 appearance probes/controls/notifications; raw passthrough is separate"
             }
         ),
+        format!(
+            "Terminal program status (interactive ai-jail PTY only): {}",
+            if config.terminal_program_status_enabled() {
+                "ALLOWED: OSC 7501 program-status reports and support queries/replies for compatible terminals and multiplexers"
+            } else {
+                "CLOSED: this grant does not forward OSC 7501 reports or support queries/replies; raw passthrough is separate"
+            }
+        ),
         "Authority details (resource; access; scope/limits; consequence):"
             .into(),
     ]);
@@ -2909,6 +2923,10 @@ pub(crate) fn render_effective_access_with_forge(
     authority(
         config.terminal_appearance_enabled(),
         "ALLOWED: terminal appearance in the ai-jail PTY; query the host terminal's background color (OSC 11), receive a DA1 terminal-identity reply for the probe sentinel, probe Mode 2031 support (DECRQM), enable/disable Mode 2031 and receive theme-change notifications; interactive PTY session only, not exec or non-TTY output; the harness can learn the terminal color and identity, but this grant does not permit unrelated terminal queries, clipboard, or raw passthrough",
+    );
+    authority(
+        config.terminal_program_status_enabled(),
+        "ALLOWED: terminal program status in the ai-jail PTY; send OSC 7501 status reports and query protocol support; interactive PTY session only, not exec or non-TTY output; a compatible terminal or multiplexer can display harness-supplied status and text, but this grant does not permit unrelated terminal queries, clipboard, or raw passthrough",
     );
     authority(
         config.macos_host_ipc_enabled(),
@@ -3610,6 +3628,77 @@ mod tests {
     }
 
     #[test]
+    fn terminal_program_status_is_opt_in_and_reviewed_false_is_a_constraint() {
+        let default = Selection::default();
+        assert!(!default.additional.terminal_program_status);
+        assert_eq!(default.grants("claude").terminal_program_status, None);
+        assert!(!Config::default().terminal_program_status_enabled());
+
+        let mut selection = Selection {
+            additional: AdditionalSelection {
+                terminal_program_status: true,
+                ..AdditionalSelection::default()
+            },
+            ..default
+        };
+        let grants = selection.grants("claude");
+        assert!(selection.additional.any_enabled());
+        assert_eq!(grants.terminal_program_status, Some(true));
+        assert!(grants.terminal_program_status_enabled());
+        assert!(
+            AdditionalSelection::from_config(&grants).terminal_program_status
+        );
+        assert!(!grants.terminal_appearance_enabled());
+        assert!(!grants.terminal_passthrough_enabled());
+
+        selection.additional.explicit = true;
+        selection.additional.terminal_program_status = false;
+        let grants = selection.grants("claude");
+        assert_eq!(grants.terminal_program_status, Some(false));
+        assert!(!grants.terminal_program_status_enabled());
+        assert!(
+            !AdditionalSelection::from_config(&grants).terminal_program_status
+        );
+    }
+
+    #[test]
+    fn effective_review_names_terminal_program_status_when_enabled_and_closed()
+    {
+        for setting in [None, Some(false), Some(true)] {
+            let review = render_effective_access(
+                &Config {
+                    terminal_program_status: setting,
+                    ..Config::default()
+                },
+                Path::new("/work/project"),
+                "claude",
+                None,
+                &[],
+            )
+            .unwrap();
+            let enabled = setting == Some(true);
+            let state = if enabled { "ALLOWED" } else { "CLOSED" };
+            assert!(review.contains(&format!(
+                "Terminal program status (interactive ai-jail PTY only): {state}"
+            )));
+            assert_eq!(
+                review.contains(
+                    "ALLOWED: terminal program status in the ai-jail PTY"
+                ),
+                enabled
+            );
+            assert!(review.contains("OSC 7501"));
+            if let Some(setting) = setting {
+                assert!(
+                    review.contains(&format!(
+                        "terminal_program_status = {setting}"
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn empty_project_grants_stay_empty_until_baseline_is_explicitly_applied() {
         let selection = Selection::from_project_grants(
             &Config::default(),
@@ -3757,6 +3846,7 @@ mod tests {
             host_shm: true,
             terminal_passthrough: true,
             terminal_appearance: true,
+            terminal_program_status: true,
             aws: true,
             kube: true,
             gcloud: true,

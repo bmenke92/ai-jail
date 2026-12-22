@@ -698,6 +698,14 @@ impl<'a> App<'a> {
             additional.explicit && !additional.terminal_appearance,
             "--no-terminal-appearance",
         );
+        enabled_flag(
+            additional.terminal_program_status,
+            "--terminal-program-status",
+        );
+        enabled_flag(
+            additional.explicit && !additional.terminal_program_status,
+            "--no-terminal-program-status",
+        );
         enabled_flag(additional.aws, "--aws");
         enabled_flag(additional.kube, "--kube");
         enabled_flag(additional.gcloud, "--gcloud");
@@ -2364,6 +2372,23 @@ mod tests {
     }
 
     #[test]
+    fn terminal_program_status_cli_preview_tracks_reviewed_grant_and_constraint()
+     {
+        let mut selection = Selection::default();
+        let app = app(&mut selection);
+        assert!(!app.cli_equivalent().contains("terminal-program-status"));
+        app.selection.additional.explicit = true;
+        assert!(
+            app.cli_equivalent()
+                .contains("--no-terminal-program-status")
+        );
+        app.selection.additional.terminal_program_status = true;
+        let command = app.cli_equivalent();
+        assert!(command.contains("--terminal-program-status"));
+        assert!(!command.contains("--no-terminal-program-status"));
+    }
+
+    #[test]
     fn mostly_open_preset_requires_explicit_dialog_confirmation() {
         let mut selection = Selection {
             env_names: vec!["GH_TOKEN".into()],
@@ -2556,6 +2581,31 @@ mod tests {
         app.handle_key(KeyCode::Enter);
         assert!(!app.selection.additional.terminal_appearance);
     }
+
+    #[test]
+    fn terminal_program_status_is_an_independent_allowed_additional_toggle() {
+        let mut selection = Selection::default();
+        let mut app = app(&mut selection);
+        app.handle_key(KeyCode::Char('a'));
+        let state = app.additional.as_mut().unwrap();
+        state.selected = state
+            .capabilities
+            .iter()
+            .position(|entry| {
+                *entry == AdditionalCapability::TerminalProgramStatus
+            })
+            .unwrap();
+        assert_eq!(state.selected().risk(), Risk::Allowed);
+        app.handle_key(KeyCode::Enter);
+        assert!(app.selection.additional.terminal_program_status);
+        assert!(!app.selection.additional.terminal_appearance);
+        assert!(!app.selection.additional.terminal_passthrough);
+        assert!(app.confirmation.is_none());
+        app.handle_key(KeyCode::Enter);
+        assert!(!app.selection.additional.terminal_program_status);
+        assert!(app.selection.additional.explicit);
+    }
+
     #[test]
     fn disclosure_scroll_remains_available_during_confirmation() {
         let mut s = Selection::default();

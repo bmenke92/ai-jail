@@ -80,6 +80,7 @@
 # resize_redraw_key = "ctrl+l"
 # terminal_passthrough = false
 # terminal_appearance = false
+# terminal_program_status = false  # interactive OSC 7501 reports and support probe
 # update_check = false
 # audit_log = false
 

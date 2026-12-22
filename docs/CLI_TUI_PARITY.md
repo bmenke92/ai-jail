@@ -35,7 +35,8 @@ or integration rather than saved sandbox authority.
     `--audio`, `--no-audio`, `--kvm`, `--no-kvm`, `--x11`, `--no-x11`,
     `--host-shm`, `--no-host-shm`, `--terminal-passthrough`,
     `--no-terminal-passthrough`, `--terminal-appearance`,
-    `--no-terminal-appearance`
+    `--no-terminal-appearance`, `--terminal-program-status`,
+    `--no-terminal-program-status`
   - Read-only credential stores: `--aws`, `--no-aws`, `--kube`, `--no-kube`,
     `--gcloud`, `--no-gcloud`, `--docker-config`, `--no-docker-config`
   - macOS compatibility: `--macos-host-ipc`, `--no-macos-host-ipc`,

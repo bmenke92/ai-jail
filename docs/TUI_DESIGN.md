@@ -139,6 +139,11 @@ The interface is dense, restrained, and optimized for careful review.
   Reviewed disabled choices persist as constraints; the CLI preview names
   `--terminal-appearance` or `--no-terminal-appearance`. The complete
   effective-access review names enabled and closed terminal-appearance states.
+- Terminal program status is a separate ALLOWED, default-off Additional
+  choice for OSC 7501 reports and support negotiation in the filtered
+  interactive PTY. It does not require Terminal appearance. Reviewed
+  disabled choices persist as constraints, and the CLI preview shows
+  `--terminal-program-status` or `--no-terminal-program-status`.
 - `Protect .git hooks & config` is an ALLOWED, default-off Additional
   restriction (`--protect-git-metadata` / `--no-protect-git-metadata`,
   `protect_git_metadata = true`) that blocks writes to `.git/hooks`,

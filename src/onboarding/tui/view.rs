@@ -1186,6 +1186,7 @@ mod tests {
         assert!(rendered.contains("Entire host home directory"));
         assert!(rendered.contains("OPEN grants require"));
         assert!(rendered.contains("Terminal appearance"));
+        assert!(rendered.contains("Terminal program status"));
         let state = app.additional.as_mut().unwrap();
         state.selected = state
             .capabilities
@@ -1199,6 +1200,17 @@ mod tests {
         assert!(details.contains("OSC 11"));
         assert!(details.contains("DA1"));
         assert!(details.contains("Mode 2031"));
+        let state = app.additional.as_mut().unwrap();
+        state.selected = state
+            .capabilities
+            .iter()
+            .position(|entry| {
+                *entry
+                    == super::super::additional::Capability::TerminalProgramStatus
+            })
+            .unwrap();
+        let details = buffer_text(140, 36, &mut app);
+        assert!(details.contains("OSC 7501"));
         #[cfg(target_os = "linux")]
         assert!(rendered.contains("systemd user manager"));
         #[cfg(target_os = "linux")]

@@ -15,6 +15,7 @@ pub(super) enum Capability {
     HostShm,
     RawTerminal,
     TerminalAppearance,
+    TerminalProgramStatus,
     Aws,
     Kubernetes,
     Gcloud,
@@ -32,7 +33,7 @@ pub(super) enum Capability {
 }
 
 impl Capability {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::ShareHostHome,
         Self::Lockdown,
         Self::ProtectGitMetadata,
@@ -46,6 +47,7 @@ impl Capability {
         Self::HostShm,
         Self::RawTerminal,
         Self::TerminalAppearance,
+        Self::TerminalProgramStatus,
         Self::Aws,
         Self::Kubernetes,
         Self::Gcloud,
@@ -102,6 +104,7 @@ impl Capability {
             Self::HostShm => "Host shared memory",
             Self::RawTerminal => "Raw terminal protocol",
             Self::TerminalAppearance => "Terminal appearance",
+            Self::TerminalProgramStatus => "Terminal program status",
             Self::Aws => "AWS credentials",
             Self::Kubernetes => "Kubernetes credentials",
             Self::Gcloud => "Google Cloud credentials",
@@ -124,6 +127,7 @@ impl Capability {
             Self::Lockdown
             | Self::ProtectGitMetadata
             | Self::TerminalAppearance
+            | Self::TerminalProgramStatus
             | Self::MacosChromium
             | Self::MacosTrustd
             | Self::MacosPasteboard
@@ -149,6 +153,7 @@ impl Capability {
             Self::HostShm => s.host_shm,
             Self::RawTerminal => s.terminal_passthrough,
             Self::TerminalAppearance => s.terminal_appearance,
+            Self::TerminalProgramStatus => s.terminal_program_status,
             Self::Aws => s.aws,
             Self::Kubernetes => s.kube,
             Self::Gcloud => s.gcloud,
@@ -181,6 +186,7 @@ impl Capability {
             Self::HostShm => s.host_shm = value,
             Self::RawTerminal => s.terminal_passthrough = value,
             Self::TerminalAppearance => s.terminal_appearance = value,
+            Self::TerminalProgramStatus => s.terminal_program_status = value,
             Self::Aws => s.aws = value,
             Self::Kubernetes => s.kube = value,
             Self::Gcloud => s.gcloud = value,
@@ -238,6 +244,9 @@ impl Capability {
             }
             Self::TerminalAppearance => {
                 "Allows\nThe interactive PTY forwards OSC 11 background-color queries/replies (including tmux-wrapped refreshes), DA1 terminal-identity queries/replies, Mode 2031 support probes (DECRQM), enable/disable controls and theme-change notifications.\n\nPrivacy\nThe program learns your terminal color and identity. Other queries, clipboard and raw passthrough are not granted; exec and non-TTY output are unchanged."
+            }
+            Self::TerminalProgramStatus => {
+                "Allows\nWith raw passthrough off, the interactive PTY forwards OSC 7501 status reports and support queries/replies.\n\nPrivacy\nYour terminal or multiplexer can display harness-supplied status and text. Other queries, clipboard and raw passthrough are not granted; exec and non-TTY output are unchanged."
             }
             Self::Aws => {
                 "Shares\nYour read-only ~/.aws files.\n\nRisk\nRead-only files still let the harness copy credentials and act with their AWS authority."
@@ -325,6 +334,9 @@ impl Capability {
             Self::TerminalAppearance => {
                 "An interactive CLI needs to choose and update its theme to match your terminal."
             }
+            Self::TerminalProgramStatus => {
+                "An interactive program needs to report progress or request attention in a compatible terminal or multiplexer."
+            }
             Self::Aws => {
                 "The task must inspect or change AWS resources using your configured identity."
             }
@@ -405,7 +417,7 @@ mod tests {
 
     #[test]
     fn catalog_is_unique_and_every_detail_is_short_and_explicit() {
-        assert_eq!(Capability::ALL.len(), 27);
+        assert_eq!(Capability::ALL.len(), 28);
         let mut labels = Capability::ALL
             .into_iter()
             .map(Capability::label)
@@ -479,6 +491,48 @@ mod tests {
         }
         assert!(design.contains("effective-access review names"));
         assert!(guide.contains("plain-terminal"));
+    }
+
+    #[test]
+    fn terminal_program_status_capability_and_documented_surfaces_cannot_drift()
+    {
+        let choice = Capability::TerminalProgramStatus;
+        assert!(Capability::available().contains(&choice));
+        assert_eq!(choice.risk(), Risk::Allowed);
+        assert!(!choice.enabled(&AdditionalSelection::default()));
+        let detail = choice.detail();
+        for boundary in [
+            "OSC 7501",
+            "support queries/replies",
+            "harness-supplied status and text",
+            "clipboard",
+            "raw passthrough",
+            "exec",
+            "non-TTY",
+        ] {
+            assert!(
+                detail.contains(boundary),
+                "{boundary} missing from {detail}"
+            );
+        }
+        for (name, doc) in [
+            (
+                "CLI_TUI_PARITY",
+                include_str!("../../../docs/CLI_TUI_PARITY.md"),
+            ),
+            ("TUI_DESIGN", include_str!("../../../docs/TUI_DESIGN.md")),
+            ("USER_GUIDE", include_str!("../../../docs/USER_GUIDE.md")),
+        ] {
+            for flag in
+                ["--terminal-program-status", "--no-terminal-program-status"]
+            {
+                assert!(doc.contains(flag), "{name} missing {flag}");
+            }
+        }
+        let provenance =
+            include_str!("../../../docs/onboarding-provenance.toml");
+        assert!(provenance.contains("onboarding::tui::additional::tests::terminal_program_status_capability_and_documented_surfaces_cannot_drift"));
+        assert!(provenance.contains("onboarding::tests::effective_review_names_terminal_program_status_when_enabled_and_closed"));
     }
 
     #[test]

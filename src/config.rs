@@ -314,6 +314,10 @@ pub struct Config {
     /// passthrough; untrusted project config may only disable it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_appearance: Option<bool>,
+    /// Opt in to OSC 7501 program status in the PTY proxy without granting
+    /// raw terminal passthrough. Untrusted project config may only disable it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_program_status: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_worktree: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -925,6 +929,9 @@ impl Config {
     }
     pub fn terminal_appearance_enabled(&self) -> bool {
         self.terminal_appearance == Some(true)
+    }
+    pub fn terminal_program_status_enabled(&self) -> bool {
+        self.terminal_program_status == Some(true)
     }
     pub fn network_enabled(&self) -> bool {
         self.network == Some(true)
@@ -2303,6 +2310,7 @@ fn merge_trusted(global: Config, local: Config) -> Config {
     take!(host_shm);
     take!(terminal_passthrough);
     take!(terminal_appearance);
+    take!(terminal_program_status);
     take!(no_mise);
     take!(no_toolchains);
     take!(no_worktree);
@@ -2792,6 +2800,9 @@ pub(crate) fn merge_layer_report(
     });
     monotonic!(terminal_appearance, |config: &Config| {
         config.terminal_appearance_enabled()
+    });
+    monotonic!(terminal_program_status, |config: &Config| {
+        config.terminal_program_status_enabled()
     });
     monotonic!(no_hide_config, |config: &Config| !config
         .hide_config_enabled());
@@ -3569,6 +3580,7 @@ pub fn merge(cli: &CliArgs, existing: Config) -> Config {
     direct!(host_shm);
     direct!(terminal_passthrough);
     direct!(terminal_appearance);
+    direct!(terminal_program_status);
     direct!(agent_state);
     direct!(inherit_env);
     direct!(update_check);
@@ -3789,6 +3801,10 @@ pub fn display_status(config: &Config, stored_path: Option<&Path>) {
     print_opt_in_enabled("  Host shared memory", config.host_shm);
     print_opt_in_enabled("  Terminal passthrough", config.terminal_passthrough);
     print_opt_in_enabled("  Terminal appearance", config.terminal_appearance);
+    print_opt_in_enabled(
+        "  Terminal program status",
+        config.terminal_program_status,
+    );
     print_default_on_enabled("  Agent state", config.agent_state);
     print_opt_in_enabled("  Full env inherit", config.inherit_env);
     // Names only: an env_pass entry is how a secret enters the sandbox, so
@@ -5407,6 +5423,24 @@ terminal_passthrough = false
     }
 
     #[test]
+    fn regression_global_command_table_without_terminal_program_status() {
+        let global = parse_global_toml(
+            r#"
+terminal_appearance = true
+[commands.pi]
+terminal_appearance = false
+"#,
+        )
+        .unwrap();
+        assert!(global.base.terminal_appearance_enabled());
+        assert_eq!(global.commands["pi"].terminal_appearance, Some(false));
+        for config in [&global.base, &global.commands["pi"]] {
+            assert_eq!(config.terminal_program_status, None);
+            assert!(!config.terminal_program_status_enabled());
+        }
+    }
+
+    #[test]
     fn terminal_appearance_trusted_command_cli_and_project_precedence() {
         let global = parse_global_toml(
             r#"
@@ -5467,6 +5501,49 @@ terminal_appearance = true
                 .iter()
                 .any(|w| w.text.contains("terminal_appearance"))
         );
+    }
+
+    #[test]
+    fn terminal_program_status_is_independent_and_cli_overrides_command() {
+        let global = parse_global_toml(
+            r#"
+terminal_program_status = false
+[commands.pi]
+terminal_program_status = true
+"#,
+        )
+        .unwrap();
+        assert_eq!(global.base.terminal_program_status, Some(false));
+        let cli = CliArgs {
+            command: vec!["pi".into()],
+            ..CliArgs::default()
+        };
+        let command_config =
+            global_config_for_command(global, &cli, &Config::default())
+                .unwrap();
+        assert!(command_config.terminal_program_status_enabled());
+        assert!(!command_config.terminal_appearance_enabled());
+        assert!(!command_config.terminal_passthrough_enabled());
+        let disabled = merge(
+            &CliArgs {
+                terminal_program_status: Some(false),
+                terminal_appearance: Some(true),
+                terminal_passthrough: Some(true),
+                ..cli
+            },
+            command_config,
+        );
+        assert!(!disabled.terminal_program_status_enabled());
+        assert!(disabled.terminal_appearance_enabled());
+        assert!(disabled.terminal_passthrough_enabled());
+        let enabled = merge(
+            &CliArgs {
+                terminal_program_status: Some(true),
+                ..CliArgs::default()
+            },
+            disabled,
+        );
+        assert!(enabled.terminal_program_status_enabled());
     }
 
     #[test]
@@ -5901,6 +5978,7 @@ no_gpu = true
             host_shm: Some(true),
             terminal_passthrough: Some(true),
             terminal_appearance: Some(true),
+            terminal_program_status: Some(false),
             no_worktree: Some(false),
             no_mise: None,
             no_toolchains: None,
@@ -5964,6 +6042,10 @@ no_gpu = true
         assert_eq!(
             deserialized.terminal_appearance,
             config.terminal_appearance
+        );
+        assert_eq!(
+            deserialized.terminal_program_status,
+            config.terminal_program_status
         );
         assert_eq!(deserialized.no_worktree, config.no_worktree);
         assert_eq!(deserialized.no_mise, config.no_mise);
@@ -9377,6 +9459,7 @@ hide_dotdirs = [".my_secrets"]
             host_shm: None,
             terminal_passthrough: None,
             terminal_appearance: None,
+            terminal_program_status: None,
             no_worktree: None,
             no_mise: None,
             no_toolchains: None,

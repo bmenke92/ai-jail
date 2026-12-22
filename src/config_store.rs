@@ -1655,6 +1655,7 @@ enum DirectionalAuthority {
     HostShm,
     Terminal,
     TerminalAppearance,
+    TerminalProgramStatus,
     HideConfig,
     Ssh,
     Pictures,
@@ -1814,6 +1815,11 @@ const CONFIG_FIELD_POLICY: &[ConfigFieldPolicy] = &[
         TerminalAppearance,
         "terminal-appearance"
     ),
+    directional_policy!(
+        "terminal_program_status",
+        TerminalProgramStatus,
+        "terminal-program-status"
+    ),
     directional_policy!("no_worktree", Worktree, "worktree-metadata"),
     directional_policy!("no_mise", Mise, "mise-state"),
     directional_policy!("no_toolchains", Toolchains, "toolchain-state"),
@@ -1921,6 +1927,10 @@ impl DirectionalAuthority {
             Self::TerminalAppearance => {
                 c.terminal_appearance == Some(true)
                     && b.terminal_appearance != Some(true)
+            }
+            Self::TerminalProgramStatus => {
+                c.terminal_program_status == Some(true)
+                    && b.terminal_program_status != Some(true)
             }
             Self::HideConfig => {
                 c.no_hide_config == Some(true) && b.no_hide_config != Some(true)
@@ -2892,6 +2902,7 @@ mod tests {
             host_shm: Some(false),
             terminal_passthrough: Some(false),
             terminal_appearance: Some(false),
+            terminal_program_status: Some(false),
             no_hide_config: Some(false),
             ssh: Some(false),
             pictures: Some(false),
@@ -2938,6 +2949,7 @@ mod tests {
             host_shm: Some(true),
             terminal_passthrough: Some(true),
             terminal_appearance: Some(true),
+            terminal_program_status: Some(true),
             no_hide_config: Some(true),
             ssh: Some(true),
             pictures: Some(true),
@@ -3103,11 +3115,13 @@ mod tests {
             github: Some(false),
             no_gpu: Some(false),
             terminal_appearance: Some(false),
+            terminal_program_status: Some(false),
             ..Config::default()
         };
         let grants = Config {
             github: Some(true),
             terminal_appearance: Some(true),
+            terminal_program_status: Some(true),
             ..Config::default()
         };
         let trusted = config::merge_trusted_project(global, grants);
@@ -3115,6 +3129,7 @@ mod tests {
             github: Some(false),
             audio: Some(true),
             terminal_appearance: Some(true),
+            terminal_program_status: Some(true),
             ..crate::cli::CliArgs::default()
         };
         let baseline = config::merge(&cli, trusted);
@@ -3122,6 +3137,7 @@ mod tests {
             no_gpu: Some(true),
             audio: Some(false),
             terminal_appearance: Some(false),
+            terminal_program_status: Some(false),
             ..Config::default()
         };
         let effective =
@@ -3143,6 +3159,11 @@ mod tests {
         );
         assert_eq!(
             effective.terminal_appearance,
+            Some(false),
+            "project constraint must override trusted project and CLI grant"
+        );
+        assert_eq!(
+            effective.terminal_program_status,
             Some(false),
             "project constraint must override trusted project and CLI grant"
         );
@@ -3192,6 +3213,36 @@ mod tests {
             project,
         );
         assert_eq!(restriction.terminal_appearance, Some(false));
+    }
+
+    #[test]
+    fn terminal_program_status_migration_imports_restrictions_only() {
+        let project = Path::new("/project");
+        let grant =
+            config::parse_toml("terminal_program_status = true").unwrap();
+        let (effective, warnings) = config::merge_with_global_report(
+            Config::default(),
+            grant.clone(),
+            project,
+        );
+        assert!(!effective.terminal_program_status_enabled());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.field == "terminal_program_status")
+        );
+        assert_eq!(
+            config::monotonic_project_constraints(&grant, project)
+                .terminal_program_status,
+            None
+        );
+        let restriction =
+            config::parse_toml("terminal_program_status = false").unwrap();
+        assert_eq!(
+            config::monotonic_project_constraints(&restriction, project)
+                .terminal_program_status,
+            Some(false)
+        );
     }
 
     #[test]
@@ -3296,6 +3347,7 @@ mod tests {
             agent_state: Some(false),
             github: Some(true),
             terminal_appearance: Some(true),
+            terminal_program_status: Some(true),
             ..Config::default()
         };
         let wrapper_approval = crate::integration::RequestApproval {
@@ -3326,6 +3378,7 @@ mod tests {
         let serialized = fs::read_to_string(&paths.project).unwrap();
         assert!(serialized.contains("CUSTOM_MODE"));
         assert!(serialized.contains("terminal_appearance = true"));
+        assert!(serialized.contains("terminal_program_status = true"));
         assert!(!serialized.contains("secret-value"));
         let _ = fs::remove_dir_all(base);
     }

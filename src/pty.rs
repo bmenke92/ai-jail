@@ -302,6 +302,10 @@ struct IoLoop<'a> {
 }
 
 impl<'a> IoLoop<'a> {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "keep the PTY options explicit"
+    )]
     fn new(
         master_raw: i32,
         init_rows: u16,
@@ -309,6 +313,7 @@ impl<'a> IoLoop<'a> {
         resize_redraw_key: Option<&'a [u8]>,
         terminal_passthrough: bool,
         terminal_appearance: bool,
+        terminal_program_status: bool,
         status_bar: bool,
     ) -> Self {
         let content_rows = if status_bar { init_rows - 1 } else { init_rows };
@@ -331,6 +336,7 @@ impl<'a> IoLoop<'a> {
             osc: OscForwarder::new(
                 terminal_passthrough,
                 terminal_appearance && !terminal_passthrough,
+                terminal_program_status && !terminal_passthrough,
             ),
             terminal_passthrough,
             appearance: TerminalAppearance::new(
@@ -462,19 +468,29 @@ impl<'a> IoLoop<'a> {
                 (passthrough && csi_final_forwardable(b, prefix))
                     || csi_sets_key_modifiers(b, prefix)
             });
+            if self.osc.program_status {
+                // Keep the primary filter in sync if a status spans the
+                // read that exits the alternate screen and the next read.
+                let _ = self.primary_filter.feed(buf);
+            }
         }
 
         // vt100 drops OSC strings and unrecognized CSI modes on the alt
         // screen. With the narrow appearance opt-in, scan both screens:
         // the primary filter removes Mode 2031 controls and probes
         // before the scanner puts back only their exact forms.
-        if self.appearance.allowed {
+        if self.appearance.allowed || self.osc.program_status {
             for &b in buf {
                 self.osc.push(self.stdout, b);
-                if self.osc.take_appearance_query() {
-                    self.appearance.query_sent();
+                if std::mem::take(&mut self.osc.status_query_sent) {
+                    self.appearance.host.status_query = Some(Instant::now());
                 }
-                self.appearance.child_byte(self.stdout, b);
+                if self.appearance.allowed {
+                    if self.osc.take_appearance_query() {
+                        self.appearance.query_sent();
+                    }
+                    self.appearance.child_byte(self.stdout, b);
+                }
             }
         } else if now_alt || !self.terminal_passthrough {
             self.osc.feed(self.stdout, buf);
@@ -631,12 +647,14 @@ fn suspend_with_child(
     Ok(true)
 }
 
+#[allow(clippy::too_many_arguments, reason = "keep the PTY options explicit")]
 fn io_loop(
     master: &OwnedFd,
     dimensions: (u16, u16),
     resize_redraw_key: Option<&[u8]>,
     terminal_passthrough: bool,
     terminal_appearance: bool,
+    terminal_program_status: bool,
     status_bar: bool,
     mut interactive_child: Option<InteractiveChild<'_>>,
 ) {
@@ -654,6 +672,7 @@ fn io_loop(
         resize_redraw_key,
         terminal_passthrough,
         terminal_appearance,
+        terminal_program_status && stdin_is_tty,
         status_bar,
     );
     if status_bar {
@@ -1220,6 +1239,7 @@ struct HostInputFilter {
     pending: Vec<u8>,
     utf8_remaining: u8,
     escape_at: Instant,
+    status_query: Option<Instant>,
 }
 
 impl HostInputFilter {
@@ -1229,6 +1249,7 @@ impl HostInputFilter {
             pending: Vec::new(),
             utf8_remaining: 0,
             escape_at: Instant::now(),
+            status_query: None,
         }
     }
 
@@ -1366,6 +1387,12 @@ impl HostInputFilter {
                         if *awaiting_color && is_osc11_reply(&self.pending) {
                             out.extend_from_slice(&self.pending);
                             *awaiting_color = false;
+                        } else if self.status_query.is_some_and(|sent| {
+                            sent.elapsed() < Duration::from_secs(1)
+                        }) && is_program_status_reply(&self.pending)
+                        {
+                            out.extend_from_slice(&self.pending);
+                            self.status_query = None;
                         }
                         self.pending.clear();
                         State::Ground
@@ -1726,6 +1753,68 @@ const OSC_MAX_LEN: usize = 1 << 20;
 /// forwarded.
 const OSC_FORWARD_CMDS: &[&[u8]] = &[b"0", b"1", b"2", b"52"];
 
+const PROGRAM_STATUS_MAX_LEN: usize = 4096;
+
+// OSC 7501 is a bounded ASCII key/value protocol. Keep status text encoded:
+// the terminal interprets fields; the jail never interprets or displays them.
+fn program_status_body(seq: &[u8]) -> Option<&str> {
+    if seq.len() > PROGRAM_STATUS_MAX_LEN {
+        return None;
+    }
+    let body = seq.strip_prefix(b"\x1b]7501;")?;
+    std::str::from_utf8(
+        body.strip_suffix(b"\x07")
+            .or_else(|| body.strip_suffix(b"\x1b\\"))?,
+    )
+    .ok()
+}
+
+fn is_program_status_report(body: &str) -> bool {
+    let mut state = None;
+    for pair in body.split(':') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        if !(1..=16).contains(&key.len())
+            || !key.bytes().all(|b| b.is_ascii_lowercase())
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.,+/=-".contains(&b))
+        {
+            return false;
+        }
+        let limit = match key {
+            "state" => {
+                state = Some(value);
+                7
+            }
+            "app" => 32,
+            "id" => 128,
+            "msg" => 2732,
+            "title" => 256,
+            _ => PROGRAM_STATUS_MAX_LEN,
+        };
+        if value.len() > limit {
+            return false;
+        }
+    }
+    matches!(
+        state,
+        Some("working" | "done" | "idle" | "blocked" | "error" | "clear")
+    )
+}
+
+fn is_program_status_reply(seq: &[u8]) -> bool {
+    // Match only the bare acknowledgment or the states/kinds advertised by
+    // Zellij 0.46.1. Neither form includes report data or arbitrary text.
+    matches!(
+        program_status_body(seq),
+        Some(
+            "?" | "?:states=idle,working,done,blocked,error:kinds=permission,question,auth"
+        )
+    )
+}
+
 /// Longest window title (in bytes) forwarded without
 /// `--terminal-passthrough`; longer ones are dropped.
 const OSC_TITLE_MAX_LEN: usize = 1024;
@@ -1740,6 +1829,10 @@ enum OscState {
     Body,
     /// Saw `ESC` in the body — maybe the start of an ST (`ESC \`).
     BodyEsc,
+    /// Drain an oversized OSC 7501 through its terminator without buffering.
+    DiscardStatus {
+        esc: bool,
+    },
     /// Ignore DCS bodies, except one exact tmux-wrapped OSC 11 query.
     Dcs,
     DcsEsc,
@@ -1769,11 +1862,13 @@ struct OscForwarder {
     passthrough: bool,
     appearance: bool,
     appearance_query_sent: bool,
+    program_status: bool,
+    status_query_sent: bool,
 }
 const TMUX_APPEARANCE_QUERY: &[u8] = b"\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\";
 
 impl OscForwarder {
-    fn new(passthrough: bool, appearance: bool) -> Self {
+    fn new(passthrough: bool, appearance: bool, program_status: bool) -> Self {
         Self {
             state: OscState::Ground,
             buf: Vec::new(),
@@ -1783,6 +1878,8 @@ impl OscForwarder {
             // OSC 52 clipboard writes on the alternate screen (#274).
             appearance: appearance && !passthrough,
             appearance_query_sent: false,
+            program_status,
+            status_query_sent: false,
         }
     }
 
@@ -1802,6 +1899,15 @@ impl OscForwarder {
         } else if self.appearance && Self::is_appearance_query(&self.buf) {
             write_all_raw(fd, &self.buf);
             self.appearance_query_sent = true;
+        } else if self.program_status
+            && let Some(body) = program_status_body(&self.buf)
+        {
+            if body == "?" {
+                write_all_raw(fd, &self.buf);
+                self.status_query_sent = true;
+            } else if is_program_status_report(body) {
+                write_all_raw(fd, &self.buf);
+            }
         } else if let Some(title) = Self::sanitized_title(&self.buf) {
             write_all_raw(fd, &title);
         }
@@ -1882,7 +1988,23 @@ impl OscForwarder {
     }
 
     fn push(&mut self, fd: i32, b: u8) {
+        if self.program_status
+            && self.buf.len() == PROGRAM_STATUS_MAX_LEN
+            && self.buf.starts_with(b"\x1b]7501;")
+        {
+            self.state = OscState::DiscardStatus {
+                esc: matches!(self.state, OscState::BodyEsc),
+            };
+            self.buf.clear();
+        }
         match self.state {
+            OscState::DiscardStatus { esc } => {
+                if b == 0x07 || (esc && b == b'\\') {
+                    self.reset();
+                } else {
+                    self.state = OscState::DiscardStatus { esc: b == 0x1b };
+                }
+            }
             OscState::Ground => {
                 if b == 0x1b {
                     self.buf.push(b);
@@ -1893,7 +2015,10 @@ impl OscForwarder {
                 if b == b']' {
                     self.buf.push(b);
                     self.state = OscState::Body;
-                } else if b == b'P' && self.appearance {
+                } else if (b == b'P' && self.appearance)
+                    || (self.program_status
+                        && matches!(b, b'P' | b'X' | b'^' | b'_'))
+                {
                     self.buf.push(b);
                     self.state = OscState::Dcs;
                 } else if b == 0x1b {
@@ -1939,7 +2064,7 @@ impl OscForwarder {
                     if self.buf.len() < TMUX_APPEARANCE_QUERY.len() {
                         self.buf.push(b);
                     }
-                    if self.buf == TMUX_APPEARANCE_QUERY {
+                    if self.appearance && self.buf == TMUX_APPEARANCE_QUERY {
                         write_all_raw(fd, &self.buf);
                     }
                     self.reset();
@@ -2070,23 +2195,21 @@ pub fn run_with_config(
         resize_redraw_key,
         config.terminal_passthrough_enabled(),
         config.terminal_appearance_enabled(),
+        config.terminal_program_status_enabled(),
         status_bar,
         supervision_gate,
         spawn_bracket,
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the spawn bracket is the eighth; the flags beside it are \
-              read once here, so a struct would only rename them"
-)]
+#[allow(clippy::too_many_arguments, reason = "keep the PTY options explicit")]
 fn run_with_passthrough(
     pty: Pty,
     cmd: &mut std::process::Command,
     resize_redraw_key: Option<&[u8]>,
     terminal_passthrough: bool,
     terminal_appearance: bool,
+    terminal_program_status: bool,
     status_bar: bool,
     supervision_gate: crate::signals::SupervisionGate,
     spawn_bracket: &mut dyn crate::signals::SpawnBracket,
@@ -2168,6 +2291,7 @@ fn run_with_passthrough(
         resize_redraw_key,
         terminal_passthrough,
         terminal_appearance,
+        terminal_program_status,
         status_bar,
         raw_mode_guard.as_mut().map(|terminal| InteractiveChild {
             pid: Pid::from_raw(pid),
@@ -2281,6 +2405,7 @@ mod tests {
             &pty.master,
             (24, 80),
             None,
+            false,
             false,
             false,
             false,
@@ -2656,7 +2781,7 @@ mod tests {
 
     fn capture_osc52(chunks: &[&[u8]]) -> Vec<u8> {
         let (r, w) = nix::unistd::pipe().unwrap();
-        let mut fwd = super::OscForwarder::new(true, false);
+        let mut fwd = super::OscForwarder::new(true, false, false);
         for chunk in chunks {
             fwd.feed(w.as_raw_fd(), chunk);
         }
@@ -2755,7 +2880,7 @@ mod tests {
 
     fn capture_filtered_osc(chunks: &[&[u8]]) -> Vec<u8> {
         let (r, w) = nix::unistd::pipe().unwrap();
-        let mut fwd = super::OscForwarder::new(false, false);
+        let mut fwd = super::OscForwarder::new(false, false, false);
         for chunk in chunks {
             fwd.feed(w.as_raw_fd(), chunk);
         }
@@ -2866,6 +2991,15 @@ mod tests {
         appearance: bool,
         chunks: &[&[u8]],
     ) -> Vec<u8> {
+        rendered_terminal(passthrough, appearance, false, chunks)
+    }
+
+    fn rendered_terminal(
+        passthrough: bool,
+        appearance: bool,
+        program_status: bool,
+        chunks: &[&[u8]],
+    ) -> Vec<u8> {
         let (master_r, master_w) = nix::unistd::pipe().unwrap();
         let (out_r, out_w) = nix::unistd::pipe().unwrap();
         let mut io = super::IoLoop::new(
@@ -2875,6 +3009,7 @@ mod tests {
             None,
             passthrough,
             appearance,
+            program_status,
             false,
         );
         io.stdout = out_w.as_raw_fd();
@@ -2898,6 +3033,81 @@ mod tests {
             .windows(needle.len())
             .filter(|w| *w == needle)
             .count()
+    }
+
+    #[test]
+    fn program_status_is_a_filtered_pty_opt_in() {
+        let report = b"\x1b]7501;state=blocked:kind=question:app=pi\x1b\\";
+        let clear = b"\x1b]7501;state=clear\x07";
+        let clipboard = b"\x1b]52;c;?\x07";
+        let chunks: &[&[u8]] = &[
+            report,
+            b"\x1b[?1049h",
+            &report[..report.len() - 1],
+            b"\\",
+            clipboard,
+            b"\x1b[?1049l\x1b]7501;state=",
+            b"clear\x07",
+        ];
+        for appearance in [false, true] {
+            let on = rendered_terminal(false, appearance, true, chunks);
+            assert_eq!(count(&on, report), 2);
+            assert_eq!(count(&on, clear), 1);
+            assert_eq!(count(&on, b"clear\x07"), 1);
+            assert_eq!(count(&on, clipboard), 0);
+            let off = rendered_terminal(false, appearance, false, chunks);
+            assert_eq!(count(&off, report), 0);
+        }
+        // Enabling the narrow opt-in does not change raw passthrough.
+        assert_eq!(
+            rendered_terminal(true, false, true, chunks),
+            rendered_terminal(true, false, false, chunks)
+        );
+    }
+
+    #[test]
+    fn program_status_probe_allows_one_matching_reply() {
+        let (r, w) = nix::unistd::pipe().unwrap();
+        let mut io =
+            super::IoLoop::new(-1, 24, 80, None, false, false, true, false);
+        io.stdout = w.as_raw_fd();
+        let reply = b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+        assert!(io.appearance.host_input(reply).is_empty());
+        let _ = io.handle_master_read(b"\x1b]7501;?\x1b");
+        assert!(io.appearance.host_input(reply).is_empty());
+        let _ = io.handle_master_read(b"\\");
+        assert!(
+            io.appearance
+                .host_input(b"\x1b]7501;?:unexpected=text\x07")
+                .is_empty()
+        );
+        assert!(io.appearance.host_input(&reply[..8]).is_empty());
+        assert_eq!(io.appearance.host_input(&reply[8..]), reply);
+        assert!(io.appearance.host_input(reply).is_empty());
+        drop(w);
+        let mut out = [0; 64];
+        let n = nix::unistd::read(r.as_raw_fd(), &mut out).unwrap();
+        assert_eq!(&out[..n], b"\x1b]7501;?\x1b\\");
+    }
+
+    #[test]
+    fn program_status_rejects_invalid_reports() {
+        let oversized = [
+            b"\x1b]7501;state=working:msg=".as_slice(),
+            &vec![b'A'; 4096],
+            b"\x07",
+        ]
+        .concat();
+        for report in [
+            b"\x1b]7501;app=test\x07".as_slice(),
+            b"\x1b]7501;state=bad\x07",
+            b"\x1b]7501;state=working:msg=a\x08b\x07",
+            &oversized,
+        ] {
+            assert!(
+                rendered_terminal(false, false, true, &[report]).is_empty()
+            );
+        }
     }
 
     #[test]
@@ -3167,6 +3377,7 @@ mod tests {
             None,
             false,
             true,
+            false,
             false,
         );
         io.stdout = out_w.as_raw_fd();
@@ -3595,6 +3806,7 @@ mod tests {
             24,
             80,
             None,
+            false,
             false,
             false,
             false,

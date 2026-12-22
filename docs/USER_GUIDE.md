@@ -212,6 +212,20 @@ shows whether this permission is enabled or closed; a reviewed disabled choice
 persists as a constraint. The equivalent flags are `--terminal-appearance`
 and `--no-terminal-appearance`.
 
+**Terminal program status** is a separate, default-off choice. It lets
+interactive programs such as Pi send OSC 7501 reports and negotiate support
+with a compatible terminal or multiplexer, including in fullscreen mode.
+Use it with raw terminal passthrough disabled. It does not require
+Terminal appearance and does not change what raw passthrough forwards.
+The terminal can display status messages in its UI or notifications; don't put
+secrets in them. The equivalent flags are `--terminal-program-status` and
+`--no-terminal-program-status` (`terminal_program_status` in trusted config).
+For example, in a compatible Zellij pane:
+
+```sh
+ai-jail --terminal-program-status --no-terminal-passthrough pi --tui-mode fullscreen
+```
+
 Pressing `Space` or `Enter` toggles an ALLOWED choice immediately. An OPEN
 choice uses the same dialog everywhere:
 

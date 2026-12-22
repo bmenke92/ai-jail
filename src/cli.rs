@@ -120,6 +120,9 @@ OPTIONS:
                                     terminal identity, and Mode 2031 live appearance
                                     changes (PTY only; default: off; independent
                                     of raw terminal passthrough)
+    --terminal-program-status / --no-terminal-program-status
+                                    Allow OSC 7501 program status through the
+                                    filtered PTY (passthrough off; default: off)
     --agent-state / --no-agent-state
                                     Enable/disable mounting the agent's own state
                                     dirs (~/.claude, ~/.codex, ~/.claude.json, ...;
@@ -273,6 +276,7 @@ pub struct CliArgs {
     pub host_shm: Option<bool>,
     pub terminal_passthrough: Option<bool>,
     pub terminal_appearance: Option<bool>,
+    pub terminal_program_status: Option<bool>,
     pub worktree: Option<bool>,
     pub mise: Option<bool>,
     pub toolchains: Option<bool>,
@@ -655,6 +659,12 @@ pub fn parse_from(mut parser: lexopt::Parser) -> Result<CliArgs, String> {
             }
             Long(s @ ("terminal-appearance" | "no-terminal-appearance")) => {
                 args.terminal_appearance = Some(s == "terminal-appearance");
+            }
+            Long(
+                s @ ("terminal-program-status" | "no-terminal-program-status"),
+            ) => {
+                args.terminal_program_status =
+                    Some(s == "terminal-program-status");
             }
             Long(s @ ("agent-state" | "no-agent-state")) => {
                 args.agent_state = Some(s == "agent-state");
@@ -1277,6 +1287,8 @@ const SANDBOX_LONG_FLAGS: &[&str] = &[
     "--no-terminal-passthrough",
     "--terminal-appearance",
     "--no-terminal-appearance",
+    "--terminal-program-status",
+    "--no-terminal-program-status",
     "--agent-state",
     "--no-agent-state",
     "--forward-port",
@@ -1643,6 +1655,7 @@ mod tests {
             "x11",
             "host-shm",
             "terminal-passthrough",
+            "terminal-program-status",
             "agent-state",
             "inherit-env",
             "update-check",
@@ -2134,6 +2147,31 @@ mod tests {
         assert_eq!(args.terminal_appearance, Some(false));
         for flag in ["--terminal-appearance", "--no-terminal-appearance"] {
             let error = parse_test(&["claude", flag]).unwrap_err();
+            assert!(error.contains("after command"), "{error}");
+        }
+    }
+
+    #[test]
+    fn parse_terminal_program_status_and_help() {
+        assert!(HELP.contains(
+            "--terminal-program-status / --no-terminal-program-status"
+        ));
+        assert_eq!(parse_test(&["pi"]).unwrap().terminal_program_status, None);
+        let args = parse_test(&["--terminal-program-status", "pi"]).unwrap();
+        assert_eq!(args.terminal_program_status, Some(true));
+        assert_eq!(args.terminal_passthrough, None);
+        assert_eq!(args.terminal_appearance, None);
+        let args = parse_test(&[
+            "--terminal-program-status",
+            "--no-terminal-program-status",
+            "pi",
+        ])
+        .unwrap();
+        assert_eq!(args.terminal_program_status, Some(false));
+        for flag in
+            ["--terminal-program-status", "--no-terminal-program-status"]
+        {
+            let error = parse_test(&["pi", flag]).unwrap_err();
             assert!(error.contains("after command"), "{error}");
         }
     }
@@ -3738,7 +3776,7 @@ mod interface_profile_tests {
     --systemd-user --no-systemd-user
     --no-worktree --browser --no-browser --x11
     --no-x11 --host-shm --no-host-shm --terminal-passthrough
-    --no-terminal-passthrough --agent-state --no-agent-state
+    --agent-state --no-agent-state
     --publish-port --inherit-env --no-inherit-env --update-check
     --no-update-check --audit-log --no-audit-log --audit-verify
     --env-from-file --secret --mise --no-mise --toolchains
